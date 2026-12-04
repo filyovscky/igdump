@@ -198,6 +198,7 @@ class ReportIntegrationTests(unittest.TestCase):
             self.assertIn('&lt;script&gt;', html)
             self.assertIn('Coordinate map', html)
             self.assertIn('full.html', html)
+            self.assertIn('href="full.html"', (root / 'summary.html').read_text(encoding='utf-8'))
             self.assertEqual(read_json(root / 'analytics.json')['unknown_dates'], 1)
 
     def test_selected_report_only_uses_selected_posts_and_can_rebuild_without_media(self):
@@ -236,11 +237,14 @@ class ReportIntegrationTests(unittest.TestCase):
                 (root / 'media' / f'{code}.jpg').write_bytes(b'image')
             app.save_export_state(root, args, {'username': 'natgeo'}, '', [
                 {'shortcode': code, 'caption': f'caption-{code}', 'date_label': 'Date unknown', 'local_media_path':f'media/{code}.jpg'} for code in 'ABC'], True)
+            with app.PostStore(root / '.posts.sqlite', 'natgeo') as store:
+                store.add({'shortcode': 'C', 'caption': 'Recovered caption-C', 'local_media_path': 'media/C.jpg'})
             (root / 'contacts.html').write_text('stale report', encoding='utf-8')
             with patch.object(requests.Session, 'request', side_effect=AssertionError('network')), contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(app.run_full(args), 0)
             html = (root / 'index.html').read_text(encoding='utf-8')
-            self.assertIn('caption-C', html)
+            self.assertIn('Recovered caption-C', html)
+            self.assertIn('href="full.html"', html)
             self.assertNotIn('caption-A', html)
             self.assertNotIn('contacts.html', html)
             self.assertNotIn('contacts.html', (root / 'full.html').read_text(encoding='utf-8'))

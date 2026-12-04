@@ -16,6 +16,16 @@ URL='https://www.instagram.com/p/A/'
 
 
 class MetadataAndReportTests(unittest.TestCase):
+    def test_interaction_report_uses_comments_from_current_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = app.parse_args(['comments', 'target', '--text-report', '--no-open'])
+            with patch.object(app, 'fetch_all_comments', return_value=[
+                {'pk': '1', 'user': {'pk': '2', 'username': 'fresh_commenter'}}
+            ]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(app.export_interactions(args, requests.Session(), root, 'target', [URL]), 0)
+            self.assertIn('https://www.instagram.com/fresh_commenter/', (root/'summary.txt').read_text(encoding='utf-8'))
+
     def test_empty_highlight_tray_is_scoped_to_numeric_target_id(self):
         for owner in ('123','999'):
             session=requests.Session();session._igdump_browser_profile_metadata={'user_id':'123'}
@@ -81,7 +91,8 @@ class MetadataAndReportTests(unittest.TestCase):
             self.assertEqual(len(data['mentions']),15)
             self.assertIn('имеет 0 подписчиков',text)
             self.assertIn('26.10.2026',text)
-            self.assertIn('@user14 (https://www.instagram.com/user14/)',text)
+            self.assertIn('https://www.instagram.com/user14/',text)
+            self.assertNotIn('@user14',text)
             self.assertIn('Place',text)
             generate_summary(root,'target',[URL])
             self.assertEqual((root/'summary.txt').read_text(encoding='utf-8'),text)
@@ -218,7 +229,7 @@ class GalleryBrowserTests(unittest.TestCase):
                     page.goto((root/'summary.html').as_uri())
                     page.locator('#text-report').fill('Edited report')
                     page.evaluate("navigator.clipboard.writeText=async text=>{window.copiedReport=text}")
-                    page.get_by_role('button',name='Скопировать отчёт').click()
+                    page.get_by_role('button',name='Copy report').click()
                     self.assertEqual(page.evaluate('window.copiedReport'),'Edited report')
-                    self.assertIn('скопирован',page.locator('#copy-status').inner_text())
+                    self.assertEqual('Report copied.',page.locator('#copy-status').inner_text())
                 finally:browser.close()

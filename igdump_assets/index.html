@@ -517,12 +517,13 @@
           <div><strong>{post_count}</strong> posts</div>
           <div><strong>{followers}</strong> followers</div>
           <div><strong>{followees}</strong> following</div>
-          <div><strong id="archive-selection-label">{mode_label}</strong></div>
         </div>
         <div class="bio">{bio}</div>
       </div>
     </section>
 
+    <!-- archive-navigation -->
+    <p class="archive-selection" id="archive-selection-label">{mode_label}</p>
     <div class="archive-controls"><div class="view-switch" role="group" aria-label="Archive view"><button type="button" data-archive-view="feed" aria-pressed="true">Feed</button><button type="button" data-archive-view="grid" aria-pressed="false">Photo grid</button></div><label for="archive-order">Post order <select id="archive-order"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></label></div>
     <section class="feed-shell">
       <div class="feed-column">

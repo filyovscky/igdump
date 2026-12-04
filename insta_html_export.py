@@ -1946,8 +1946,9 @@ def generate_html(
     )
     report_links = "".join(f'<a href="{kind}.html">{escape(title)}</a> ' for kind, title in {**REPORTS, 'summary':'Text report', 'highlights':'Highlights'}.items()
                            if (report_names is None or kind in report_names) and (output_dir / f"{kind}.html").exists())
-    if report_links:
-        html = html.replace('<main class="page">', '<main class="page"><nav aria-label="Publication reports" style="padding:16px 0;display:flex;gap:20px;flex-wrap:wrap">' + report_links + '</nav>')
+    contents_link = '<a href="full.html">Contents</a>' if (output_dir / 'full.html').exists() else ''
+    if report_links or contents_link:
+        html = html.replace('<!-- archive-navigation -->', '<nav class="archive-navigation" aria-label="Publication reports">' + contents_link + report_links + '</nav>')
     index_file = output_dir / "index.html"
     for asset in ('archive.js','archive.css'):
         atomic_write(output_dir / asset, (TEMPLATE_DIR / asset).read_bytes())
@@ -2364,9 +2365,10 @@ def passive_reports(args, output_dir, session=None, links=None):
         offline_args = argparse.Namespace(**vars(args))
         offline_args.offline, offline_args.refresh = True, False
         links = select_post_links(filter_links_by_date(cached["links"], offline_args, requests.Session(), output_dir), args)
-    reports = generate_reports(output_dir, args.username, links, enabled, build_mode_label(args), full=args.mode == "full")
+    posts = cached_details(output_dir, args.username, links) if enabled or getattr(args, 'text_report', False) else None
+    reports = generate_reports(output_dir, args.username, links, enabled, build_mode_label(args), full=args.mode == "full", posts=posts) if enabled else []
     if getattr(args,'text_report',False):
-        reports.append(generate_summary(output_dir,args.username,links))
+        reports.append(generate_summary(output_dir, args.username, links, posts=posts, full=args.mode == "full"))
     if getattr(args,'highlights',False):
         result=rebuild_highlights(output_dir,args.username,getattr(args,"highlight_limit",0)) if args.offline or not hasattr(args,'_highlights_result') else args._highlights_result
         reports.append(('Highlights','highlights.html',result))
@@ -2393,6 +2395,7 @@ def run_posts_offline(args, output_dir):
         with PostStore(output_dir / '.posts.sqlite', args.username) as store:
             by_code.update({record['shortcode']: record for record in store.records()})
     records = [by_code[code] for url in links if (code := parse_shortcode_from_url(url)) in by_code]
+    args._offline_post_records = records
     reports = passive_reports(args, output_dir, links=links)
     if state:
         generate_html(state.get("profile") or {"username": args.username}, records, state.get("avatar_src") or "",
@@ -2822,17 +2825,16 @@ def run_comments(args: argparse.Namespace) -> int:
             raise ExportError("No saved interaction data in this folder; first collect without --offline.")
         session = requests.Session()
         links = select_post_links(filter_links_by_date(cached["links"], args, session, output_dir), args)
-        passive_reports(args, output_dir, links=links)
         if is_likes:
-            return export_likers(args, session, output_dir, args.username, links)
-        return export_cached_comments(args, output_dir, links)
+            result = export_likers(args, session, output_dir, args.username, links)
+        else:
+            result = export_cached_comments(args, output_dir, links)
+        passive_reports(args, output_dir, links=links)
+        return result
     shared_links = getattr(args, "_selected_links", None)
     shared_session = getattr(args, "_shared_session", None)
     if shared_links is not None and shared_session is not None:
-        passive_reports(args, output_dir, shared_session, shared_links)
-        if is_likes:
-            return export_likers(args, shared_session, output_dir, args.username, shared_links)
-        return export_comments(args, shared_session, output_dir, args.username, shared_links)
+        return export_interactions(args, shared_session, output_dir, args.username, shared_links)
     profile_dir = Path(args.browser_profile_dir).expanduser().resolve()
     if not args.sessionid and profile_dir.exists():
         with InstagramBrowser(profile_dir=profile_dir, headful=False) as browser:
@@ -2964,11 +2966,7 @@ def run_comments(args: argparse.Namespace) -> int:
         _save_debug_log(output_dir)
         return 0
 
-    passive_reports(args, output_dir, session, selected_links)
-    if is_likes:
-        return export_likers(args, session, output_dir, username, selected_links)
-
-    return export_comments(args, session, output_dir, username, selected_links)
+    return export_interactions(args, session, output_dir, username, selected_links)
 
 
 def run_browser_interactions(args, browser, output_dir):
@@ -2993,8 +2991,14 @@ def run_browser_interactions(args, browser, output_dir):
     if args.dry_run:
         logger.info('Dry-run: %s/%s posts selected', len(selected), len(links))
         return 0
-    passive_reports(args, output_dir, session, selected)
-    return export_likers(args, session, output_dir, args.username, selected) if args.mode == 'likes' else export_comments(args, session, output_dir, args.username, selected)
+    return export_interactions(args, session, output_dir, args.username, selected)
+
+
+def export_interactions(args, session, output_dir, username, links):
+    export = export_likers if args.mode == 'likes' else export_comments
+    result = export(args, session, output_dir, username, links)
+    passive_reports(args, output_dir, session, links)
+    return result
 
 
 def export_comments(args, session, output_dir, username, selected_links):
@@ -3013,7 +3017,7 @@ def _export_comments_store(args, session, output_dir, username, selected_links, 
     delay = args.comment_delay
 
     comments_file = output_dir / f".{kind}.json"
-    all_cached_records, completed_posts = store.snapshot()
+    completed_posts = store.completed_posts()
     session._igdump_comment_page_callback = lambda code, rows, cursor: store.add_page(code, [build_comment_record(row, code) for row in rows], cursor)
     selected_codes = {parse_shortcode_from_url(url) for url in selected_links}
     timeline_state = read_json(post_links_path(output_dir))
@@ -3041,18 +3045,16 @@ def _export_comments_store(args, session, output_dir, username, selected_links, 
             store.mark(shortcode, 'failed', str(exc))
             if args.refresh:
                 store.finish_refresh(shortcode, False)
-            all_cached_records, completed_posts = store.snapshot()
-            save_comment_cache(comments_file, username, all_cached_records, completed_posts)
             update_progress("Comments", index, len(selected_links), "failed")
             if is_rate_limited(exc) or isinstance(exc, InstagramAccessError):
                 args._rate_limited = True
                 break
             continue
-        all_cached_records, completed_posts = store.snapshot()
-        save_comment_cache(comments_file, username, all_cached_records, completed_posts)
         logger.info("Saved %s records", len(records))
         update_progress("Comments", index, len(selected_links))
 
+    all_cached_records, completed_posts = store.snapshot()
+    save_comment_cache(comments_file, username, all_cached_records, completed_posts)
     all_comment_records = [record for record in all_cached_records if record.get("post_shortcode") in selected_codes]
     logger.info("Processed %s of %s posts; records: %s; errors: %s",
                 len(selected_codes & completed_posts), len(selected_codes), len(all_comment_records), len(errors))
@@ -3260,6 +3262,8 @@ def run_full(args):
                 args._shared_session = phase._shared_session
             if getattr(phase, "_selected_links", None) is not None:
                 args._selected_links = phase._selected_links
+            if hasattr(phase, "_offline_post_records"):
+                args._offline_post_records = phase._offline_post_records
             if hasattr(phase,'_highlights_result'):
                 args._highlights_result=phase._highlights_result
         phases.append((title, filename, result))
@@ -3281,25 +3285,33 @@ def run_full(args):
     except ExportError as exc:
         logger.warning("Passive reports: %s", exc)
         phases.append(("Passive reports", "analytics.html", 2))
+    groups = {"Archive": [], "People and interactions": [], "Analysis": []}
+    for title, filename, result in phases:
+        name, _, skipped_reason = title.partition(" (skipped: ")
+        label = escape(name)
+        if not skipped_reason and (root / filename).exists():
+            label = f'<a href="{filename}">{label}</a>'
+        status = "Complete" if result == 0 else "Partial or failed; see coverage"
+        if skipped_reason:
+            status = "Skipped: " + skipped_reason.removesuffix(")")
+        css_class = "report-status" + (" incomplete" if result else "")
+        group = "Archive" if filename in ("index.html", "highlights.html", "summary.html") else "People and interactions" if filename in ("comments.html", "likes.html", "mentions.html") else "Analysis"
+        groups[group].append(f'<li>{label}<span class="{css_class}">{escape(status)}</span></li>')
+    sections = ''.join(f'<section><h2>{heading}</h2><ul class="contents-list">{"".join(rows)}</ul></section>' for heading, rows in groups.items() if rows)
+    errors = '<div class="collection-errors">' + '<br>'.join(escape(reason) for reason in failure_reasons) + '</div>' if failure_reasons else ''
+    path = root / "full.html"
+    atomic_write(root / "report.css", (TEMPLATE_DIR / "report.css").read_bytes())
+    atomic_write(path, '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Contents</title><link rel="stylesheet" href="report.css">' + f'<main><h1>Full export — @{escape(args.username)}</h1><p class="meta">Contents · Saved reports and collection status</p>{errors}{sections}</main></html>')
     state = read_json(export_state_path(root)) or {}
     selected_links = getattr(args, "_selected_links", None)
     if selected_links is not None and (state.get("job") or {}).get("username") == args.username and (root / "index.html").exists():
-        codes = {parse_shortcode_from_url(url) for url in selected_links}
-        records = [record for record in state.get("post_records", []) if record.get("shortcode") in codes]
-        # Keep the order chosen by --oldest/--limit, even for a cached subset.
-        by_code = {record["shortcode"]: record for record in records}
-        records = [by_code[code] for url in selected_links if (code := parse_shortcode_from_url(url)) in by_code]
+        records = getattr(args, "_offline_post_records", None)
+        if records is None:
+            by_code = {record["shortcode"]: record for record in state.get("post_records", [])}
+            records = [by_code[code] for url in selected_links if (code := parse_shortcode_from_url(url)) in by_code]
         generate_html(state.get("profile") or {"username": args.username}, records, state.get("avatar_src") or "",
                       build_mode_label(args), root, args.batch_size,
                       report_names=enabled_report_names(args))
-    rows = []
-    for title, filename, result in phases:
-        label = f'<a href="{filename}">{title}</a>' if (root / filename).exists() else title
-        rows.append(f'<li>{label} — {"complete" if result == 0 else "partial or failed; see console and coverage"}</li>')
-    if failure_reasons:
-        rows.insert(0, "<li>Collection failed: " + "<br>".join(escape(reason) for reason in failure_reasons) + "</li>")
-    path = root / "full.html"
-    atomic_write(path, '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Full export</title><style>body{font:16px system-ui;margin:32px auto;padding:0 24px;max-width:960px}li{margin:16px 0}a{color:#c02e65}</style>' + f'<h1>Full export — @{escape(args.username)}</h1><ul>{"".join(rows)}</ul></html>')
     _save_debug_log(root)
     print(path.as_uri())
     if any(result == 0 for _, _, result in phases[:3]):

@@ -362,8 +362,9 @@ def locations_map(rows):
         + '<link rel="stylesheet" href="leaflet.css"><script src="leaflet.js" defer></script><script src="insights.js" defer></script>')
 
 
-def generate_reports(root: Path, username: str, links: list[str], enabled: list[str], selection: str, full=False):
-    posts = cached_details(root, username, links)
+def generate_reports(root: Path, username: str, links: list[str], enabled: list[str], selection: str, full=False, *, posts=None):
+    if posts is None:
+        posts = cached_details(root, username, links)
     if 'analytics' in enabled or 'locations' in enabled:
         (root / 'insights.js').write_text((Path(__file__).parent / 'igdump_assets' / 'insights.js').read_text(encoding='utf-8'), encoding='utf-8')
     if 'locations' in enabled:

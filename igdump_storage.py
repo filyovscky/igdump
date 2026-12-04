@@ -184,11 +184,14 @@ class LikerStore:
         for row in self.db.execute(query):
             yield dict(row)
 
-    def stats(self) -> dict[str, Any]:
-        people = [dict(row) for row in self.db.execute("""SELECT u.username,u.full_name,u.avatar AS profile_pic_url,COUNT(*) AS count,
+    def ranked_users(self, limit: int = -1) -> list[dict[str, Any]]:
+        return [dict(row) for row in self.db.execute("""SELECT u.username,u.full_name,u.avatar AS profile_pic_url,COUNT(*) AS count,
           0 AS likes_received,0 AS last_comment_ts,COUNT(*) AS posts_commented
           FROM likes l JOIN users u ON u.id=l.user_id JOIN selected s ON s.code=l.post
-          GROUP BY u.id ORDER BY count DESC,u.username""")]
+          GROUP BY u.id ORDER BY count DESC,u.username LIMIT ?""", (limit,))]
+
+    def stats(self) -> dict[str, Any]:
+        people = self.ranked_users()
         posts = [dict(row) for row in self.db.execute("""SELECT s.code AS shortcode,COALESCE(p.expected,COUNT(l.user_id)) AS count,
           COUNT(l.user_id) AS collected,p.expected IS NULL AS estimated
           FROM selected s LEFT JOIN posts p ON p.code=s.code LEFT JOIN likes l ON l.post=s.code
@@ -298,8 +301,10 @@ class CommentStore:
 
     def snapshot(self):
         records = [json.loads(row[0]) for row in self.db.execute('SELECT record FROM records ORDER BY post,id')]
-        completed = {row[0] for row in self.db.execute("SELECT code FROM posts WHERE state='complete'")}
-        return records, completed
+        return records, self.completed_posts()
+
+    def completed_posts(self) -> set[str]:
+        return {row[0] for row in self.db.execute("SELECT code FROM posts WHERE state='complete'")}
 
     def close(self):
         self.db.close()
